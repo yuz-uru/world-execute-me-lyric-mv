@@ -17,7 +17,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { chromium } from 'playwright-core';
 import { ROOT, startServer } from './server.mjs';
-import { frameSocketHandler } from './wsframes.mjs';
+import { frameSocketHandler, chunkSocketHandler } from './wsframes.mjs';
 import { ensureLyrics } from '../tools/fill_lyrics.mjs';
 
 const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, '.config.json'), 'utf8'));
@@ -28,6 +28,7 @@ try { ensureLyrics({ quiet: true }); } catch (e) { console.error(e.message); pro
 // ---- arguments -------------------------------------------------------------------
 const argv = process.argv.slice(2);
 const arg = (name, def) => { const i = argv.indexOf('--' + name); return i >= 0 ? argv[i + 1] : def; };
+const WEBCODECS = argv.includes('--webcodecs');       // encode H.264 in the browser, mux the chunks without re-encoding
 const SHEET = arg('sheet', null);
 const LAB = arg('lab', null);                         // --lab <set>: the check cards of src/scenes/lab.js, one per second from t = 0
 const W = +arg('width', SHEET ? 960 : cfg.video.width), H = +arg('height', SHEET ? 540 : cfg.video.height), FPS = +arg('fps', cfg.video.fps);
@@ -77,6 +78,21 @@ let ffArgs, CODEC = 'png';
 if (SHEET) {
   const cols = +arg('cols', 4), rows = Math.ceil(total / cols);
   ffArgs = [...rawIn, '-framerate', '1', '-i', 'pipe:0', '-vf', `tile=${cols}x${rows}:padding=6:color=0x303030`, '-frames:v', '1', OUT];
+} else if (WEBCODECS) {
+  CODEC = 'h264 copy (WebCodecs)';
+  // audio: same lead handling as the raw-frame path; the video is already H.264 (Annex B) from the browser
+  const lead = Math.max(0, -firstFrame / FPS), aStart = Math.max(0, firstFrame / FPS);
+  ffArgs = [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-f', 'h264', '-framerate', String(FPS), '-i', 'pipe:0',
+    '-ss', String(aStart), '-t', String(total / FPS - lead), '-i', path.join(ROOT, cfg.paths.audio),
+    '-map', '0:v', '-map', '1:a',
+    ...(lead > 0 ? ['-af', `adelay=${Math.round(lead * features.meta.sampleRate)}S:all=1`] : []),
+    '-metadata', `comment=mv_start=${(firstFrame / FPS).toFixed(6)}`,
+    '-c:v', 'copy',
+    '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
+    ...cfg.export.audio, '-t', String(total / FPS), '-movflags', '+faststart', OUT,
+  ];
 } else {
   CODEC = pickCodec();
   // audio: the song from max(0, start); if the export starts before the song, it is delayed by that lead (in samples: exact)
@@ -97,14 +113,17 @@ const ff = spawn(FFMPEG, ffArgs, { stdio: ['pipe', 'inherit', 'inherit'] });
 const ffDone = new Promise((res, rej) => ff.on('exit', (c) => (c === 0 ? res() : rej(new Error('ffmpeg exit ' + c)))));
 ff.stdin.on('error', (e) => { console.error('[ffmpeg stdin]', e.message); });
 
-// ---- frame sink: page -> WebSocket -> ffmpeg stdin (frames never touch the disk) ---
+// ---- frame/chunk sink: page -> WebSocket -> ffmpeg stdin (nothing touches the disk) ---
 let received = 0, failed = null;
-const onUpgrade = frameSocketHandler({
-  frameBytes: W * H * 4,
-  // resolve only once ffmpeg has taken the frame; the page waits for that before sending the next
-  onFrame: (frame) => new Promise((res, rej) => ff.stdin.write(frame, (e) => (e ? rej(e) : (received++, res())))),
-  onError: (e) => { failed = e; },
-});
+const writeToFfmpeg = (data) => new Promise((res, rej) => ff.stdin.write(data, (e) => (e ? rej(e) : (received++, res()))));
+const onUpgrade = WEBCODECS
+  ? chunkSocketHandler({ onChunk: writeToFfmpeg, onError: (e) => { failed = e; } })
+  : frameSocketHandler({
+      frameBytes: W * H * 4,
+      // resolve only once ffmpeg has taken the frame; the page waits for that before sending the next
+      onFrame: writeToFfmpeg,
+      onError: (e) => { failed = e; },
+    });
 
 // ---- browser ---------------------------------------------------------------------
 const { server, url } = await startServer({ port: 5180, onUpgrade });
@@ -120,7 +139,8 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   page.on('pageerror', (e) => { failed = e; console.error('[page error]', e.message); });
   page.on('console', (m) => { if (m.type() === 'error') console.error('[page]', m.text()); });
-  await page.goto(`${url}/?mode=export&w=${W}&h=${H}${LAB ? `&lab=${encodeURIComponent(LAB)}` : ''}`);
+  const mode = WEBCODECS ? 'webcodecs' : 'export';
+  await page.goto(`${url}/?mode=${mode}&w=${W}&h=${H}&fps=${FPS}${LAB ? `&lab=${encodeURIComponent(LAB)}` : ''}`);
   await page.waitForFunction(() => window.__mv && window.__mv.ready, null, { timeout: 60000 });
   const renderer = await page.evaluate(() => window.__mv.renderer);
   if (/swiftshader|llvmpipe|basic render/i.test(renderer)) console.warn('[export] WARNING: software WebGL - GPU not in use');
@@ -134,11 +154,14 @@ try {
     const t0 = Date.now(), chunk = cfg.export.chunkFrames;   // (wall clock is used for the progress display only)
     for (let a = firstFrame; a < lastFrame; a += chunk) {
       const b = Math.min(lastFrame, a + chunk);
-      const ms = await page.evaluate(([x, y, fps]) => window.__mv.exportRange(x, y, fps), [a, b, FPS]);
+      const ms = WEBCODECS
+        ? await page.evaluate(([x, y, fps, base]) => window.__mv.exportRangeWC(x, y, fps, base), [a, b, FPS, firstFrame])
+        : await page.evaluate(([x, y, fps]) => window.__mv.exportRange(x, y, fps), [a, b, FPS]);
       if (failed) throw failed;
       const done = b - firstFrame, rate = done / ((Date.now() - t0) / 1000);
+      const perf = WEBCODECS ? `encode ${ms.ms} ms/chunk` : `ms/frame: render ${ms.render} read ${ms.read} send ${ms.send}`;
       process.stdout.write(`\r[export] ${done}/${total} frames  ${rate.toFixed(1)} fps  eta ${Math.ceil((total - done) / rate)}s  ` +
-        `(ms/frame: render ${ms.render} read ${ms.read} send ${ms.send})   `);
+        `(${perf})   `);
     }
     process.stdout.write('\n');
   }
@@ -148,4 +171,4 @@ try {
   server.close();
 }
 await ffDone;
-console.log(`[export] wrote ${path.relative(ROOT, OUT)}  (${received} frames, ${(fs.statSync(OUT).size / 1e6).toFixed(1)} MB)`);
+console.log(`[export] wrote ${path.relative(ROOT, OUT)}  (${received} ${WEBCODECS ? 'chunks' : 'frames'}, ${(fs.statSync(OUT).size / 1e6).toFixed(1)} MB)`);

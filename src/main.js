@@ -14,10 +14,11 @@ const getJson = async (p) => {
   return r.json();
 };
 const isExport = qs.get('mode') === 'export';
+const isWebCodecs = qs.get('mode') === 'webcodecs';
 
 // ---- loading (preview only): a bar over the picture, one step per file, font and silhouette ------------------------
 const boot = (() => {
-  if (isExport) return { expect() {}, step() {}, fail() {}, done() {} };
+  if (isExport || isWebCodecs) return { expect() {}, step() {}, fail() {}, done() {} };
   let total = 1, n = 0;
   return {
     expect(k) { total += k; },
@@ -49,7 +50,7 @@ try {
   engine = await createEngine({ canvas: $('view'), width, height, cfg, featuresData, lyricsData, flipY: isExport, lab: qs.get('lab'), onStep: isExport ? null : boot.step });
 } catch (e) { boot.fail(e); throw e; }
 
-if (isExport) setupExport(); else setupPreview();
+if (isWebCodecs) setupWebCodecsExport(); else if (isExport) setupExport(); else setupPreview();
 
 // ---------------------------------------------------------------------------------
 function setupExport() {
@@ -88,6 +89,63 @@ function setupExport() {
       }
       for (const k in ms) ms[k] = +(ms[k] / (to - from)).toFixed(1);
       return ms;
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------------
+/** WebCodecs export: encode H.264 in the browser, send only compressed chunks to Node. */
+async function setupWebCodecsExport() {
+  document.body.classList.add('export');
+  const canvas = $('view');
+  const fps = +qs.get('fps') || cfg.video.fps;
+  const bitrate = +qs.get('bitrate') || Math.round(width * height * fps * 0.14);
+  const ws = new WebSocket(`ws://${location.host}/__chunks`);
+  const opened = new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('chunk socket failed')); });
+  const waiting = [];
+  let failed = null;
+  ws.onmessage = () => { const p = waiting.shift(); if (p) p.res(); };
+  ws.onclose = () => { const e = new Error('chunk socket closed'); while (waiting.length) waiting.shift().rej(e); };
+  const send = (data) => new Promise((res, rej) => { waiting.push({ res, rej }); ws.send(data); });
+
+  const base = { codec: 'avc1.640034', width, height, bitrate, framerate: fps, avc: { format: 'annexb' } };
+  let config = null;
+  for (const c of [{ ...base, hardwareAcceleration: 'prefer-hardware' }, base]) {
+    if ((await VideoEncoder.isConfigSupported(c)).supported) { config = c; break; }
+  }
+  if (!config) throw new Error('WebCodecs H.264 (annexb) is not supported at this resolution in this browser');
+
+  let chain = Promise.resolve(), frames = 0;
+  const encoder = new VideoEncoder({
+    output(chunk) {
+      const bytes = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(bytes);
+      // EncodedVideoChunk has no close() (unlike VideoFrame); it is garbage-collected.
+      chain = chain.then(() => send(bytes)).catch((e) => { failed = e; throw e; });
+    },
+    error(e) { failed = e; },
+  });
+  encoder.configure(config);
+
+  window.__mv = {
+    ready: true,
+    duration: engine.duration,
+    renderer: engine.rendererInfo(),
+    async exportRangeWC(from, to, rate, baseFrame) {
+      await opened;
+      if (failed) throw failed;
+      const r = rate || fps, stepUs = Math.round(1e6 / r), base = baseFrame || 0, t0 = performance.now();
+      for (let i = from; i < to; i++) {
+        engine.renderFrame(i / r);
+        const frame = new VideoFrame(canvas, { timestamp: (i - base) * stepUs, duration: stepUs });
+        encoder.encode(frame, { keyFrame: frames++ % (r * 2) === 0 });
+        frame.close();
+        if (failed) throw failed;
+      }
+      await encoder.flush();
+      await chain;
+      if (failed) throw failed;
+      return { ms: +(performance.now() - t0).toFixed(1), frames: frames };
     },
   };
 }

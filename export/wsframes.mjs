@@ -71,3 +71,52 @@ export function frameSocketHandler({ frameBytes, onFrame, onError }) {
     socket.on('error', () => {});
   };
 }
+
+/**
+ * Receive-only WebSocket endpoint for WebCodecs H.264 chunks (variable size, may be fragmented).
+ * One ACK per complete message; the browser waits for it before sending the next chunk.
+ * @param onChunk async (Buffer) => void; the buffer is not reused after the promise resolves
+ */
+export function chunkSocketHandler({ onChunk, onError }) {
+  return (req, socket) => {
+    const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + WS_GUID).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    socket.setNoDelay(true);
+
+    let head = Buffer.alloc(0), frag = null, parts = [], total = 0;
+    const fail = (e) => { socket.destroy(); onError?.(e); };
+
+    async function onData(d) {
+      while (d.length) {
+        if (!frag) {
+          head = head.length ? Buffer.concat([head, d]) : d;
+          if (head.length < 2) return;
+          const len7 = head[1] & 0x7f, ext = len7 === 126 ? 2 : len7 === 127 ? 8 : 0;
+          if (head.length < 2 + ext + 4) return;
+          const len = ext === 0 ? len7 : ext === 2 ? head.readUInt16BE(2) : Number(head.readBigUInt64BE(2));
+          frag = { left: len, pos: 0, fin: !!(head[0] & 0x80), opcode: head[0] & 0x0f,
+            mask: Uint8Array.from(head.subarray(2 + ext, 6 + ext)) };
+          d = head.subarray(6 + ext); head = Buffer.alloc(0);
+          if (frag.opcode === 8) { socket.end(); return; }
+          if (frag.opcode > 2) return fail(new Error('unexpected ws opcode ' + frag.opcode));
+        }
+        const take = Math.min(frag.left, d.length);
+        const part = Buffer.from(d.subarray(0, take));
+        unmask(part, 0, part.length, frag.mask, frag.pos);
+        frag.pos += take; frag.left -= take; parts.push(part); total += take; d = d.subarray(take);
+        if (frag.left > 0) return;
+        const fin = frag.fin; frag = null;
+        if (!fin) continue;
+        const chunk = Buffer.concat(parts, total);
+        parts = []; total = 0;
+        socket.pause();
+        try { await onChunk(chunk); } catch (e) { return fail(e); }
+        socket.resume();
+        socket.write(ACK);
+      }
+    }
+    let chain = Promise.resolve();
+    socket.on('data', (d) => { chain = chain.then(() => onData(d)); });
+    socket.on('error', () => {});
+  };
+}
