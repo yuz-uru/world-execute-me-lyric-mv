@@ -8,7 +8,7 @@
 ## 一、先读，以及谁说了算
 
 - **优先级：本文 > `docs/v4/maps/` 里的事实 > 第三版的 PLAN / KIT。** PLAN / KIT 与本文不一致的地方一律按本文，不用逐条确认。
-- `docs/v3/PLAN.md`、`docs/v3/KIT.md`、`README.md`：第三版的叙事、颜色与写法规则。
+- `docs/v3/PLAN.md`、`docs/v3/KIT.md`、`../../README.ORIGIN.md`：第三版的叙事、颜色与写法规则。
 - `docs/v4/maps/*.json`：上一轮对第三版逐段做的分析。
   - 每段一个文件：`map_pre1`、`map_chorus1`、`map_verse2`、`map_pre2`、`map_chorus2_alone`、`map_error`、`map_execution_count`、`map_finalchorus_love`、`map_shutdown`。内容是镜头清单、每个关键词和重鼓点的实测时间、哪些必须保留、哪些有问题、代码落点。
   - `map_engine.json`：引擎现有能力、缺口、补缺口的最省做法、闪光检查脚本到底量什么。
@@ -425,7 +425,7 @@ D1 91.05、D2 91.98、D3 94.93、D4 95.63、D5 96.31、D6 97.50、D7 97.97、D8 
 这份提示词可能分几次对话执行。如果 `backup/v3/` 已经存在，说明第 0 步在之前的对话里做过了：不要重做备份和基准缩图（否则会用改过的文件盖掉第三版），先读 `docs/v4/PROGRESS.md`，确认已完成的段落能正常渲染，再从没做完的地方接着做。我如果在开头注明「这次只做到某一段」，做到那里就停下并更新 PROGRESS.md。
 
 0. **动手之前**（只在第一次执行时做，做完后建立 `docs/v4/PROGRESS.md` 记下这一步已完成）。
-   - 这个目录没有 git。先把 `src/`、`docs/v3/`、`../../.config.json`、`STORYBOARD.md`、`README.md`、`CREDITS.md`、`assets/character/` 整份复制到 `backup/v3/`，之后不要动它。
+   - 这个目录没有 git。先把 `src/`、`docs/v3/`、`../../.config.json`、`STORYBOARD.md`、`../../README.ORIGIN.md`、`CREDITS.md`、`assets/character/` 整份复制到 `backup/v3/`，之后不要动它。
    - `.share-runtime/` 是分享预览用的第三版副本，不要改，也不要当作源码（全局搜索会把每个结果搜出两份）。
    - 把 `docs/v3/` 复制为 `docs/v4/`（保留已有的 `maps/` 和本文），把 `../../.config.json` 的 `paths.script`、`paths.errors` 指到 v4，之后只改 v4 这一份。PLAN、KIT 按本文改写；`errors.json` 和 `chat_script.json` 里描述已删除镜头的条目改写成这一版实际用到的内容，不留没有镜头在用的旧条目。
    - 给要保留的段落出基准缩图存成 `out/base_*.png`：0–59 秒、103.73–121.73 秒、125.65–148.04 秒，每拍一帧。每次改完共用文件重出并比对：除了本文点名要改的地方，画面应当一样。

@@ -1,7 +1,7 @@
 // Generates STORYBOARD.md from the live shot list (so the table can never drift from the code)
 // and checks: every lyric line is shown by a shot, every cut sits on the beat grid, every shot
 // states which moment of the conversation it is, and no stretch is still a fallback shot.
-// It also stamps the viewer-facing flash range (film time = song time + safety.preroll) into README.md,
+// It also stamps the viewer-facing flash range (film time = song time + safety.preroll) into README.ORIGIN.md,
 // between the <!-- flash-range --> markers, so that range is computed and never typed.
 //   node tools/storyboard.mjs
 // The section modules are imported under Node: neither they nor the shared modules may touch the DOM while a
@@ -119,8 +119,8 @@ ${rows.join('\n')}
 `;
 fs.writeFileSync(path.join(ROOT, 'STORYBOARD.md'), md, 'utf8');
 
-// the viewer-facing range in README.md: stamped from config, never typed
-const readme = path.join(ROOT, 'README.md'), rd = fs.readFileSync(readme, 'utf8');
+// the viewer-facing range in README.ORIGIN.md: stamped from config, never typed
+const readme = path.join(ROOT, 'README.ORIGIN.md'), rd = fs.readFileSync(readme, 'utf8');
 const stamped = rd.replace(/(<!-- flash-range -->)[\s\S]*?(<!-- \/flash-range -->)/g, `$1${RANGE}$2`);
 if (stamped !== rd) fs.writeFileSync(readme, stamped, 'utf8');
 

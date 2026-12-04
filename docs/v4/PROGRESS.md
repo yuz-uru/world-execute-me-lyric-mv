@@ -270,7 +270,7 @@
 
 ## 第 0 步（已完成，不要重做）
 
-- `backup/v3/`：`src/`、`docs/v3/`、`../../.config.json`、`STORYBOARD.md`、`README.md`、`CREDITS.md`、`assets/character/` 的第三版原样。之后没有动过。
+- `backup/v3/`：`src/`、`docs/v3/`、`../../.config.json`、`STORYBOARD.md`、`../../README.ORIGIN.md`、`CREDITS.md`、`assets/character/` 的第三版原样。之后没有动过。
 - `docs/v4/`：由 `docs/v3/` 复制而来（保留 `maps/` 和 `PROMPT_v4.md`）；`../../.config.json` 的 `paths.script`、`paths.errors` 已指向 v4。
 - `PLAN.md`、`KIT.md` 已按本文改写（英文，沿用第三版的语言）。
 - 基准缩图：`out/base_a1.png`、`base_a2.png`（0–59 秒，第 0–127 拍）、`base_e.png`（103.73–121.73）、`base_f.png`（125.65–148.04），每拍一帧、每格 640×360，
